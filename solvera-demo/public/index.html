@@ -1,0 +1,107 @@
+<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Solvéra Apartment</title><script src="/socket.io/socket.io.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head><body>
+<header><div><div class=brand>SOLVÉRA</div><div class=sub>APARTMENT</div></div><span id="who"></span></header><nav id="nav"></nav><main id="body"></main>
+<script>
+let T=localStorage.t,U=JSON.parse(localStorage.u||'null'),sock,cur;
+let activeBranch='cleaning';
+const $=s=>document.querySelector(s),rp=n=>'Rp '+Number(n).toLocaleString('id-ID');
+const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const api=async(p,m='GET',b)=>{const r=await fetch('/api'+p,{method:m,headers:{'Content-Type':'application/json',Authorization:'Bearer '+T},body:b&&JSON.stringify(b)});const j=await r.json();if(!r.ok){alert(j.error);throw j}return j};
+const badge=s=>`<span class="b ${esc(s).split(' ')[0]}">${esc(s)}</span>`;
+const tbl=(h,rows)=>`<table><tr>${h.map(x=>`<th>${x}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')||`<tr><td colspan=${h.length} class=mut>Belum ada data</td></tr>`}</table>`;
+const box=(t,b)=>`<div class=card><h3>${t}</h3>${b}</div>`;
+const ob=(a,fn)=>a.map(x=>`<option value="${esc(x.id)}">${esc(fn(x))}</option>`).join('');
+const fld=(f,[n,ph,t])=>Array.isArray(t)?`<select name=${n} data-k=${f+n}>${t.map(o=>`<option>${o}</option>`).join('')}</select>`
+ :t&&t.html!=null?`<select name=${n} data-k=${f+n} data-num=1>${t.html}</select>`:`<input name=${n} data-k=${f+n} placeholder="${ph}" title="${ph}" type=${t||'text'}>`;
+const frm=(f,fields,btn,path)=>`<div id=${f} class=row>${fields.map(x=>fld(f,x)).join('')}<button onclick="send('${path}','${f}')">${btn}</button></div>`;
+async function send(path,f){const o={};document.querySelectorAll(`#${f} [name]`).forEach(e=>o[e.name]=(e.type==='number'||e.dataset.num)?(e.value===''?null:+e.value):e.value);await api(path,'POST',o);render()}
+async function act(m,p,b){await api(p,m,b);render()}
+const NEXT={g:{Terdaftar:['Masuk'],Masuk:['Keluar']},i:{Dilaporkan:['Dalam Penanganan'],'Dalam Penanganan':['Selesai','Ditutup'],Selesai:['Ditutup']}};
+const nx=(m,p,id,s)=>(NEXT[m][s]||[]).map(n=>`<button onclick="act('PATCH','${p}/${id}/status',{status:'${n}'})">${n}</button>`).join(' ');
+const R=()=>U.role,SEC=()=>R()==='security',ADM=()=>R()==='admin';
+const TAB={
+async invoices(){const inv=await api('/invoices');let h='';
+ if(R()==='finance'){const[us,un]=await Promise.all([api('/users'),api('/units')]);
+  h+=box('Terbitkan tagihan',frm('fi',[['unit_id','',{html:ob(un,x=>'Unit '+x.code)}],['payer_id','',{html:ob(us,x=>x.name+' ('+x.role+')')}],['descr','Deskripsi (IPL Des)'],['amount','Nominal','number'],['due','Jatuh tempo','date']],'Terbitkan','/invoices'))}
+ return h+box('Tagihan',tbl(['No','Deskripsi','Pihak','Nominal','Jatuh tempo','Status',''],inv.map(i=>[i.no,esc(i.descr),esc(i.payer),rp(i.amount),i.due,badge(i.status),
+  ['pemilik','penyewa'].includes(R())&&i.status!=='Lunas'?`<button onclick="pay(${i.id})">Bayar via DOKU</button>`:''])))},
+async report(){const r=await api('/reports');let h='';
+ if(r.live)h+=box('Posisi dana saat ini (live)',`<p>Lunas <b>${rp(r.live.paid)}</b> · Belum dibayar <b>${rp(r.live.pending)}</b> · Jatuh tempo <b>${rp(r.live.overdue)}</b></p>`);
+ if(R()==='finance')h+=box('Terbitkan laporan transparansi',frm('fr',[['title','Judul (Laporan Des 2026)']],'Terbitkan','/reports'));
+ return h+box('Laporan diterbitkan',tbl(['Tanggal','Judul','Terkumpul','Belum dibayar','Jatuh tempo'],r.published.map(x=>[x.at,esc(x.title),rp(x.paid),rp(x.pending),rp(x.overdue)])))},
+async tickets(){const op=R()==='operasional',branch=op?activeBranch:R(),tk=await api('/tickets'+(op?'?branch='+branch:''));let h='';
+ if(['pemilik','penyewa'].includes(R()))h+=box('Buat tiket',frm('ft',[['category','',['Kebersihan','Perbaikan Teknis']],['location','Lokasi (Area Umum / Kamar)'],['descr','Deskripsi']],'Kirim','/tickets'));
+ const title=op?'Operasional · '+(branch==='cleaning'?'Cleaning':'Facility'):R()==='cleaning'?'Operasional · Cleaning':R()==='facility'?'Operasional · Facility':'Tiket';
+ if(op)h+=`<div class="row branch-tabs"><button type="button" class="chip ${branch==='cleaning'?'on':''}" onclick="setBranch('cleaning')">Cleaning</button><button type="button" class="chip ${branch==='facility'?'on':''}" onclick="setBranch('facility')">Facility</button></div>`;
+ return h+box(title,tbl(['#','Kategori → Antrean','Lokasi','Deskripsi','Status',''],tk.map(t=>[t.id,`${t.category} → ${t.queue}`,esc(t.location),esc(t.descr),badge(t.status),
+  ((['cleaning','facility'].includes(R())||op)&&t.status!=='Selesai'?`<button onclick="act('PATCH','/tickets/${t.id}/status${op?'?branch='+branch:''}',{status:'${t.status==='Menunggu Penanganan'?'Sedang Dikerjakan':'Selesai'}'})">${t.status==='Menunggu Penanganan'?'Kerjakan':'Selesai'}</button>`:'')+
+  (ADM()?`<button onclick="act('PATCH','/tickets/${t.id}/category',{category:'${t.category==='Kebersihan'?'Perbaikan Teknis':'Kebersihan'}'})">Pindah kategori</button>`:'')])))},
+async guests(){const g=await api('/guests');let h='';
+ if(!SEC()&&R()!=='admin')h+=box('Daftarkan tamu / kurir / pindahan',frm('fg',[['kind','',['Tamu','Kurir','Pindahan Barang']],['name','Nama'],['plan_date','','date']],'Daftar','/guests'));
+ return h+box('Log tamu / kurir',tbl(['Jenis','Nama','Unit','Rencana','Status',''],g.map(x=>[x.kind,esc(x.name),x.unit||'-',x.plan_date||'-',badge(x.status),SEC()?nx('g','/guests',x.id,x.status):''])))},
+async vehicles(){const[v,vi]=await Promise.all([api('/vehicles'),SEC()||ADM()?api('/violations'):[]]);let h='';
+ if(!SEC()&&!ADM())h+=box('Daftarkan kendaraan',frm('fv',[['plate','Plat nomor'],['vtype','',['Mobil','Motor']]],'Daftar','/vehicles'));
+ h+=box('Kendaraan terdaftar',tbl(['Plat','Jenis','Unit'],v.map(x=>[esc(x.plate),x.vtype,x.unit||'-'])));
+ if(SEC())h+=box('Catat pelanggaran parkir/akses',frm('fp',[['plate','Plat nomor'],['note','Catatan pelanggaran']],'Catat','/violations'));
+ if(SEC()||ADM())h+=box('Pelanggaran',tbl(['Waktu','Plat','Catatan','Oleh'],vi.map(x=>[x.at,esc(x.plate),esc(x.note),esc(x.by_user)])));return h},
+async incidents(){const i=await api('/incidents');
+ return box('Laporkan insiden / lost & found',frm('fi2',[['kind','',['Insiden Keamanan','Barang Hilang','Barang Temuan']],['descr','Deskripsi']],'Kirim','/incidents'))+
+ box('Laporan',tbl(['#','Jenis','Deskripsi','Pelapor','Status',''],i.map(x=>[x.id,x.kind,esc(x.descr),esc(x.reporter),badge(x.status),SEC()?nx('i','/incidents',x.id,x.status):''])))},
+async resv(){const[r,fc]=await Promise.all([api('/reservations'),api('/facilities')]);let h='';
+ if(['pemilik','penyewa'].includes(R()))h+=box('Ajukan reservasi fasilitas',frm('fz',[['facility','',fc.map(f=>f.name)],['day','Tanggal','date'],['t1','Mulai','time'],['t2','Selesai','time']],'Ajukan','/reservations'));
+ return h+box(SEC()?'Reservasi disetujui':'Reservasi',tbl(['Fasilitas','Tanggal','Jam','Pemohon','Status','Alasan',''],r.map(x=>[esc(x.facility),x.day,x.t1+'–'+x.t2,esc(x.who),badge(x.status),esc(x.reason||''),
+  ADM()&&x.status==='Menunggu'?`<button onclick="act('PATCH','/reservations/${x.id}',{status:'Disetujui'})">Setujui</button> <button onclick="rej(${x.id})">Tolak</button>`:''])))},
+async ann(){const a=await api('/announcements');let h='';
+ if(ADM()){const fc=await api('/facilities');h+=box('Terbitkan pengumuman / jadwal perawatan',frm('fa',[['title','Judul'],['body','Isi'],['kind','',['Pengumuman','Perawatan']],['facility','Fasilitas (utk perawatan)',['',...fc.map(f=>f.name)]],['on_date','','date']],'Terbitkan','/announcements'))}
+ return h+box('Pengumuman',a.map(x=>`<p>${badge(x.kind)} <b>${esc(x.title)}</b> <span class=mut>${x.at}${x.on_date?' · '+x.on_date:''}${x.facility?' · '+esc(x.facility):''}</span><br>${esc(x.body)} ${ADM()?`<button onclick="act('DELETE','/announcements/${x.id}')">Hapus</button>`:''}</p>`).join('')||'<span class=mut>Belum ada</span>')},
+async units(){const[un,us,ct]=await Promise.all([api('/units'),api('/admin/users'),api('/contracts')]);
+ const ow=us.filter(u=>u.role==='pemilik'),tn=us.filter(u=>u.role==='penyewa');
+ return box('Tambah unit',frm('fu',[['code','Kode unit (A-102)'],['owner_id','',{html:ob(ow,x=>x.name)}]],'Tambah','/units'))+
+ box('Unit',tbl(['Kode','Pemilik','Penyewa aktif'],un.map(x=>[x.code,esc(x.owner),esc(x.tenant||'— (dihuni pemilik)')])))+
+ box('Kontrak sewa baru',frm('fk',[['unit_id','',{html:ob(un,x=>x.code)}],['tenant_id','',{html:ob(tn,x=>x.name)}],['start','Mulai','date'],['end_date','Berakhir','date']],'Simpan kontrak','/contracts'))+
+ box('Kontrak',tbl(['Unit','Penyewa','Periode','Status',''],ct.map(c=>[c.unit,esc(c.tenant),c.start+' → '+c.end_date,badge(c.status),c.status==='Aktif'?`<button onclick="act('POST','/contracts/${c.id}/end')">Akhiri</button>`:''])))},
+async users(){const us=await api('/admin/users');
+ return box('Tambah pengguna',frm('fx',[['name','Nama'],['email','Email'],['password','Password (min 6)'],['role','',['admin','finance','pemilik','penyewa','operasional','security','superadmin']]],'Buat akun','/admin/users'))+
+ box('Pengguna',tbl(['Nama','Email','Peran','Status',''],us.map(u=>[esc(u.name),esc(u.email),esc(roleName(u.role)),u.active?'Aktif':'Nonaktif',`<button onclick="act('PATCH','/admin/users/${u.id}/active',{})">${u.active?'Nonaktifkan':'Aktifkan'}</button>`])))},
+async master(){const f=await api('/facilities');
+ return box('Tambah fasilitas bersama',frm('fm',[['name','Nama fasilitas'],['fee','Tarif (0 = gratis)','number']],'Tambah','/facilities'))+box('Fasilitas',tbl(['Nama','Tarif'],f.map(x=>[esc(x.name),rp(x.fee)])))},
+async audit(){const a=await api('/audit');return box('Audit trail (read-only)',tbl(['Waktu','User','Aksi','Detail'],a.map(x=>[x.at,esc(x.user),x.action,esc(x.detail)])))}};
+const NAME={users:'Pengguna',master:'Data Master',audit:'Audit Trail',units:'Unit & Kontrak',tickets:'Tiket',ann:'Pengumuman',resv:'Reservasi',invoices:'Tagihan',report:'Laporan Dana',guests:'Tamu/Kurir',vehicles:'Kendaraan',incidents:'Insiden'};
+const OPM=['invoices','tickets','guests','vehicles','incidents','resv','ann'];
+const MENU={superadmin:['users','master','audit','report'],admin:['units','tickets','ann','resv','invoices','report','guests','vehicles','incidents'],finance:['invoices','report','ann'],
+ pemilik:[...OPM.slice(0,1),'report',...OPM.slice(1)],penyewa:OPM,cleaning:['tickets','ann'],facility:['tickets','ann'],security:['guests','vehicles','incidents','resv','ann'],operasional:['tickets','ann']};
+const rej=id=>{const r=prompt('Alasan penolakan:');if(r)act('PATCH','/reservations/'+id,{status:'Ditolak',reason:r})};
+const pay=async id=>{const r=await api(`/invoices/${id}/pay`,'POST');location=r.url};
+function login(){$('#nav').innerHTML='';$('#body').innerHTML=`<section class=hero><div><p class=eyebrow>A NEW STANDARD OF LIVING</p>
+<h1>Beyond Living,<br><em>Experience Elegance.</em></h1><p class=lead>Portal terpadu untuk penghuni dan pengelola Solvéra Apartment: tagihan, tiket, keamanan, dan reservasi dalam satu tempat.</p></div>
+<div class=card style="max-width:360px;width:100%"><h3>Resident Portal</h3><div id=warn></div>
+<p><input id=e placeholder="Email" autocomplete=username style="width:100%" onkeydown="if(event.key==='Enter')$('#p').focus()"></p>
+<p><input id=p type=password placeholder="Password" autocomplete=current-password style="width:100%" onkeydown="if(event.key==='Enter')doLogin()"></p>
+<div class=row><button onclick=doLogin()>Masuk &nbsp;↗</button></div>
+<p class=mut style="font-size:12px;margin-bottom:6px">Akun demo (password: password123), klik untuk mengisi:</p>
+<div class=row>${Object.keys(MENU).filter(r=>!['cleaning','facility'].includes(r)).map(r=>`<button type=button class=chip onclick="fillDemo('${r}')">${r==='operasional'?'Operasional':r}</button>`).join('')}</div></div></section>`;$('#who').textContent='';$('#e').focus();fetch('/api/ping').then(r=>{if(!r.ok)throw 0}).catch(()=>{$('#warn').innerHTML='<p style="color:#ffb3b3">Halaman ini tidak tersambung ke server aplikasi. Jalankan <b>npm start</b> lalu buka <b>http://localhost:3000</b> (bukan Live Server / file langsung).</p>'})}
+const fillDemo=r=>{$('#e').value=r+'@apt.test';$('#p').value='password123'};
+async function chpw(){const o=prompt('Password lama:');if(!o)return;const n=prompt('Password baru (min 6 karakter):');if(!n)return;await api('/password','POST',{old:o,neu:n});alert('Password diganti')}
+async function doLogin(){try{const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:$('#e').value,password:$('#p').value})});
+ const j=await r.json().catch(()=>({error:'Server tidak merespons. Jalankan npm start lalu buka http://localhost:3000'}));
+ if(!r.ok)return alert(j.error);T=localStorage.t=j.token;U=j.user;localStorage.u=JSON.stringify(U);start()}
+ catch(e){alert('Tidak bisa terhubung ke server. Jalankan npm start lalu buka http://localhost:3000')}}
+function logout(){localStorage.clear();location.reload()}
+const roleName=r=>r==='operasional'?'Operasional':r==='cleaning'?'Operasional · Cleaning':r==='facility'?'Operasional · Facility':r;
+const roleLabel=()=>roleName(R());
+function setBranch(branch){if(!['cleaning','facility'].includes(branch))return;activeBranch=branch;render()}
+function go(t){cur=t;$('#nav').innerHTML=MENU[R()].map(m=>`<button class="${m===t?'on':''}" onclick="go('${m}')">${m==='tickets'&&['cleaning','facility','operasional'].includes(R())?'Operasional':NAME[m]}</button>`).join('');render()}
+async function render(){const keep=[...document.querySelectorAll('[data-k]')].map(e=>[e.dataset.k,e.value]);
+ try{const h=await TAB[cur]();$('#body').innerHTML=h;keep.forEach(([k,v])=>{const e=document.querySelector(`[data-k="${k}"]`);if(e&&v)e.value=v})}catch(e){$('#body').innerHTML=box('Terjadi kesalahan','<p>'+esc((e&&(e.error||e.message))||e)+'</p><p class=mut>Coba login ulang atau refresh (Ctrl+F5).</p>')}}
+function start(){if(!T)return login();$('#who').innerHTML=`<span class=live>● realtime</span> ${esc(U.name)} (${esc(roleLabel())}) <button class=chip onclick=chpw()>Ganti password</button> <button class=chip onclick=logout()>Keluar</button>`;
+ if(typeof io!=='undefined'){sock=io({auth:{token:T}});sock.on('refresh',render);sock.on('connect_error',logout)}go(MENU[U.role][0]);paidNotice()}
+async function paidNotice(){const no=new URLSearchParams(location.search).get('paid');if(!no)return;history.replaceState(null,'',location.pathname);
+ try{const i=(await api('/invoices')).find(x=>x.no===no);const ok=i&&i.status==='Lunas';
+  const d=document.createElement('div');d.textContent=ok?'Pembayaran '+no+' berhasil. Status: Lunas.':'Pembayaran '+no+' belum selesai (status: '+(i?i.status:'tidak ditemukan')+').';
+  d.style.cssText='position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:99;padding:12px 20px;border-radius:2px;border:1px solid '+(ok?'#9fe0b4':'#ffb3b3')+';background:#2a0610;color:'+(ok?'#9fe0b4':'#ffb3b3')+';box-shadow:0 6px 24px #0008';
+  document.body.appendChild(d);setTimeout(()=>d.remove(),6000)}catch(e){}}
+start();
+</script></body></html>

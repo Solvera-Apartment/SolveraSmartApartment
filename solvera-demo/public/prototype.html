@@ -1,0 +1,168 @@
+<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Solvéra Apartment – Prototype</title>
+<meta name="claude:search" content="Prototype aplikasi manajemen apartemen Solvéra dengan 8 peran (Super Admin, Admin, Finance, Pemilik, Penyewa, Cleaning, Facility, Security). Bisa login tiap peran dan melihat tagihan, pembayaran DOKU simulasi, tiket, tamu, insiden, reservasi, dan laporan dana yang saling terhubung. Tema merah marun dan emas.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="prototype.css">
+</head><body>
+<header><div><div class=brand>SOLVÉRA</div><div class=sub>APARTMENT · PROTOTYPE</div></div><span id=who></span></header>
+<nav id=nav></nav><main id=body></main><div id=ov></div><div id=toast></div>
+<script>
+const K='solvera-proto-v2',$=s=>$$(s),$$=s=>document.querySelector(s);
+const rp=n=>'Rp '+Number(n).toLocaleString('id-ID'),today=()=>new Date().toISOString().slice(0,10);
+const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const E=m=>{throw new Error(m)};
+function seed(){const u=(id,n,e,r)=>({id,name:n,email:e+'@apt.test',pass:'password123',role:r,active:1});
+ return{n:100,users:[u(1,'Super Admin','superadmin','superadmin'),u(2,'Admin Gedung','admin','admin'),u(3,'Bu Finance','finance','finance'),u(4,'Pak Pemilik','pemilik','pemilik'),u(5,'Mba Penyewa','penyewa','penyewa'),u(6,'Cleaning 1','cleaning','cleaning'),u(7,'Facility 1','facility','facility'),u(8,'Security 1','security','security'),u(9,'Petugas Operasional','operasional','operasional')],
+ units:[{id:1,code:'A-101',owner:4}],contracts:[{id:1,unit:1,tenant:5,status:'Aktif',start:'2026-12-01',end:'2099-12-31'}],
+ invoices:[{id:11,no:'INV-11',unit:1,payer:5,descr:'IPL Desember',amount:850000,due:'2026-12-31',status:'Belum Dibayar'},{id:12,no:'INV-12',unit:1,payer:4,descr:'Sinking fund',amount:300000,due:'2026-12-31',status:'Belum Dibayar'}],
+ tickets:[{id:21,unit:1,by:5,cat:'Perbaikan Teknis',loc:'Kamar A-101',descr:'AC bocor',status:'Menunggu Penanganan'}],guests:[],vehicles:[],viol:[],inc:[],
+ ann:[{id:31,title:'Selamat datang di Solvéra',body:'Portal resident kini aktif.',kind:'Pengumuman',fac:'',date:''}],
+ fac:[{id:1,name:'Kolam Renang',fee:0},{id:2,name:'Gym',fee:0},{id:3,name:'Ruang Serbaguna',fee:150000}],resv:[],reports:[],audit:[]}}
+let S;try{S=JSON.parse(localStorage.getItem(K))}catch(e){}if(!S)S=seed();
+const save=()=>{try{localStorage.setItem(K,JSON.stringify(S))}catch(e){}};
+let U=null,cur,DOKU=null,tt,activeBranch='cleaning',PAY_METHOD=null,PAY_QR='',PAY_VA='',PAY_REF='';
+const toast=m=>{const t=$$('#toast');t.textContent=m;t.style.opacity=1;clearTimeout(tt);tt=setTimeout(()=>t.style.opacity=0,3500)};
+const nm=id=>(S.users.find(x=>x.id==id)||{}).name||'-',uc=id=>(S.units.find(x=>x.id==id)||{}).code||'-',nid=()=>++S.n;
+if(!S.users.some(u=>u.role==='operasional')){S.users.push({id:nid(),name:'Petugas Operasional',email:'operasional@apt.test',pass:'password123',role:'operasional',active:1});save()}
+const actC=uid=>S.contracts.find(c=>c.tenant==uid&&c.status==='Aktif');
+const unitFor=u=>{if(u.role==='penyewa'){const c=actC(u.id);return c&&c.unit}const x=S.units.find(a=>a.owner==u.id);if(!x)return null;return S.contracts.some(c=>c.unit==x.id&&c.status==='Aktif')?null:x.id};
+const need=()=>unitFor(U)||E('Akses unit tidak aktif (unit disewakan / kontrak tidak aktif)');
+const log=(a,d,w)=>S.audit.unshift({at:new Date().toLocaleString('id-ID'),user:w||U.email,action:a,detail:d||''});
+const step=(o,map,to)=>{if(!(map[o.status]||[]).includes(to))E('Transisi status tidak sah');o.status=to};
+const clash=(f,d,a,b)=>S.resv.some(r=>r.fac===f&&r.day===d&&r.status==='Disetujui'&&r.t1<b&&r.t2>a)||S.ann.some(x=>x.kind==='Perawatan'&&x.fac===f&&x.date===d);
+const GF={Terdaftar:['Masuk'],Masuk:['Keluar']},IF={Dilaporkan:['Dalam Penanganan'],'Dalam Penanganan':['Selesai','Ditutup'],Selesai:['Ditutup']};
+const qOf=c=>c==='Kebersihan'?'cleaning':'facility';
+function randomQrSvg(){const n=29,m=Array.from({length:n},()=>Array(n).fill(false)),reserved=Array.from({length:n},()=>Array(n).fill(false));
+ const finder=(x,y)=>{for(let dy=0;dy<7;dy++)for(let dx=0;dx<7;dx++){reserved[y+dy][x+dx]=true;m[y+dy][x+dx]=dx===0||dy===0||dx===6||dy===6||(dx>=2&&dx<=4&&dy>=2&&dy<=4)}};
+ finder(0,0);finder(n-7,0);finder(0,n-7);
+ for(let y=0;y<n;y++)for(let x=0;x<n;x++)if(!reserved[y][x])m[y][x]=Math.random()>.5;
+ const cells=m.flatMap((row,y)=>row.map((v,x)=>v?`<rect x="${x}" y="${y}" width="1" height="1"/>`:'' )).join('');
+ return 'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 ${n+2} ${n+2}"><rect x="-1" y="-1" width="${n+2}" height="${n+2}" fill="white"/><g fill="#2a0610">${cells}</g></svg>`)}
+const H={
+ invoice(o){if(!(o.amount>0)||!o.descr||!o.due||!o.payer)E('Data tagihan tidak lengkap');const i=nid();S.invoices.unshift({id:i,no:'INV-'+i,unit:o.unit,payer:o.payer,descr:o.descr,amount:o.amount,due:o.due,status:'Belum Dibayar'});log('INVOICE_CREATE','INV-'+i)},
+ pay(id){DOKU=id;PAY_METHOD=null;PAY_QR='';PAY_VA='';PAY_REF=''},payCancel(){DOKU=null;PAY_METHOD=null},
+ payMethod(method){if(!['VA BCA','VA Mandiri','QRIS','Kartu Kredit/Debit'].includes(method))E('Metode pembayaran tidak valid');PAY_METHOD=method;
+  if(method==='QRIS'){PAY_QR=randomQrSvg();PAY_REF='QR-'+Date.now()+'-'+Math.random().toString(36).slice(2,7)}
+  if(method==='VA BCA'||method==='VA Mandiri')PAY_VA=(method==='VA BCA'?'88':'89')+Array.from({length:14},()=>Math.floor(Math.random()*10)).join('')},
+ payBack(){PAY_METHOD=null;PAY_QR='';PAY_VA='';PAY_REF=''},
+ payDone(method=PAY_METHOD||'QRIS'){const i=S.invoices.find(x=>x.id==DOKU);if(i&&i.status!=='Lunas'){i.status='Lunas';i.paid=today();log('INVOICE_PAID',i.no,'doku - '+method)}DOKU=null;PAY_METHOD=null;PAY_QR='';PAY_VA='';toast('Pembayaran berhasil melalui '+method+', status otomatis Lunas')},
+ ticket(o){if(!o.descr)E('Deskripsi wajib');let un;if(U.role==='penyewa'){const c=actC(U.id);if(!c)E('Kontrak tidak aktif');un=c.unit}else{const x=S.units.find(a=>a.owner==U.id);un=x&&x.id;if(x&&S.contracts.some(c=>c.unit==x.id&&c.status==='Aktif')&&o.loc!=='Area Umum')E('Unit disewakan: hanya laporan Area Umum')}
+  const i=nid();S.tickets.unshift({id:i,unit:un,by:U.id,cat:o.cat,loc:o.loc||'Area Umum',descr:o.descr,status:'Menunggu Penanganan'});log('TICKET_CREATE','#'+i)},
+ tkCat(id,c){S.tickets.find(t=>t.id==id).cat=c;log('TICKET_REROUTE','#'+id)},
+ tkSt(id,s){const t=S.tickets.find(x=>x.id==id),branch=U.role==='operasional'?activeBranch:U.role;if(qOf(t.cat)!==branch)E('Bukan antrean cabang yang dipilih');step(t,{'Menunggu Penanganan':['Sedang Dikerjakan'],'Sedang Dikerjakan':['Selesai']},s);log('TICKET_STATUS','#'+id+' '+s)},
+ guest(o){const un=need();if(!o.name)E('Nama wajib');S.guests.unshift({id:nid(),unit:un,by:U.id,kind:o.kind,name:o.name,plan:o.plan||'-',status:'Terdaftar'});log('GUEST_REG',o.name)},
+ gSt(id,s){step(S.guests.find(x=>x.id==id),GF,s);log('GUEST_STATUS','#'+id+' '+s)},
+ veh(o){const un=need();if(!o.plate)E('Plat wajib');S.vehicles.unshift({id:nid(),unit:un,by:U.id,plate:o.plate.toUpperCase(),type:o.type});log('VEHICLE_REG',o.plate)},
+ viol(o){if(!o.plate||!o.note)E('Plat & catatan wajib');S.viol.unshift({id:nid(),plate:o.plate.toUpperCase(),note:o.note,by:U.email,at:new Date().toLocaleString('id-ID')});log('VIOLATION',o.plate)},
+ inc(o){if(!o.descr)E('Deskripsi wajib');S.inc.unshift({id:nid(),by:U.id,kind:o.kind,descr:o.descr,status:'Dilaporkan'});log('INCIDENT_CREATE',o.kind)},
+ iSt(id,s){step(S.inc.find(x=>x.id==id),IF,s);log('INCIDENT_STATUS','#'+id+' '+s)},
+ annAdd(o){if(!o.title||!o.body)E('Judul & isi wajib');S.ann.unshift({id:nid(),title:o.title,body:o.body,kind:o.kind,fac:o.fac,date:o.date});log('ANN_CREATE',o.title)},
+ annDel(id){S.ann=S.ann.filter(x=>x.id!=id);log('ANN_DELETE','#'+id)},
+ resv(o){need();if(!o.day||!o.t1||!o.t2||o.t1>=o.t2)E('Tanggal/jam tidak valid');if(clash(o.fac,o.day,o.t1,o.t2))E('Jadwal bentrok dengan reservasi lain / jadwal perawatan');
+  S.resv.unshift({id:nid(),user:U.id,fac:o.fac,day:o.day,t1:o.t1,t2:o.t2,status:'Menunggu',reason:''});log('RESV_CREATE',o.fac+' '+o.day)},
+ resvSt(id,st){const r=S.resv.find(x=>x.id==id),why=($$('#rj')||{}).value||'';if(r.status!=='Menunggu')E('Transisi status tidak sah');
+  if(st==='Ditolak'){if(!why)E('Isi alasan penolakan dulu');r.reason=why}else{if(clash(r.fac,r.day,r.t1,r.t2))E('Bentrok jadwal');const f=S.fac.find(x=>x.name===r.fac);
+   if(f&&f.fee>0){const i=nid(),pu=S.users.find(x=>x.id==r.user);S.invoices.unshift({id:i,no:'INV-'+i,unit:unitFor(pu)||1,payer:r.user,descr:'Reservasi '+r.fac+' '+r.day,amount:f.fee,due:r.day,status:'Belum Dibayar'});toast('Tagihan reservasi otomatis dibuat untuk '+pu.name)}}
+  r.status=st;log('RESV_'+st.toUpperCase(),'#'+id)},
+ report(o){if(!o.title)E('Judul wajib');const s=stat();S.reports.unshift({id:nid(),title:o.title,at:today(),...s});log('REPORT_PUBLISH',o.title)},
+ user(o){if(!o.name||!o.email||(o.pass||'').length<6)E('Data tidak valid (password min 6)');const e=o.email.trim().toLowerCase();if(S.users.some(u=>u.email===e))E('Email sudah dipakai');S.users.push({id:nid(),name:o.name,email:e,pass:o.pass,role:o.role,active:1});log('USER_CREATE',e)},
+ toggle(id){if(id==U.id)E('Tidak bisa menonaktifkan diri sendiri');const u=S.users.find(x=>x.id==id);u.active=u.active?0:1;log('USER_TOGGLE',u.email)},
+ unit(o){if(!o.code||!o.owner)E('Data unit tidak valid');if(S.units.some(u=>u.code===o.code))E('Kode unit sudah ada');S.units.push({id:nid(),code:o.code,owner:o.owner});log('UNIT_CREATE',o.code)},
+ contract(o){if(!o.unit||!o.tenant||!o.start||!o.end)E('Data kontrak tidak lengkap');if(S.contracts.some(c=>c.unit==o.unit&&c.status==='Aktif'))E('Unit sudah punya kontrak aktif');S.contracts.unshift({id:nid(),unit:o.unit,tenant:o.tenant,status:'Aktif',start:o.start,end:o.end});log('CONTRACT_CREATE',uc(o.unit))},
+ endC(id){S.contracts.find(c=>c.id==id).status='Berakhir';log('CONTRACT_END','#'+id)},
+ fac(o){if(!o.name)E('Nama wajib');S.fac.push({id:nid(),name:o.name,fee:o.fee||0});log('FACILITY_CREATE',o.name)},
+ reset(){S=seed();U=null;DOKU=null;try{localStorage.removeItem(K)}catch(e){}}};
+Object.keys(H).forEach(k=>{const f=H[k];H[k]=(...a)=>{try{f(...a);save();render()}catch(e){toast(e.message)}}});
+const stat=()=>{const s=x=>S.invoices.filter(i=>i.status===x).reduce((a,i)=>a+i.amount,0);return{paid:s('Lunas'),pending:s('Belum Dibayar'),overdue:s('Jatuh Tempo')}};
+function send(h,f){const o={};document.querySelectorAll('#'+f+' [name]').forEach(e=>o[e.name]=(e.type==='number'||e.dataset.num)?(e.value===''?null:+e.value):e.value);H[h](o)}
+const badge=s=>`<span class="b ${esc(s).split(' ')[0]}">${esc(s)}</span>`;
+const tbl=(h,r)=>`<table><tr>${h.map(x=>`<th>${x}</th>`).join('')}</tr>${r.map(x=>`<tr>${x.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')||`<tr><td colspan=${h.length} class=mut>Belum ada data</td></tr>`}</table>`;
+const box=(t,b)=>`<div class=card><h3>${t}</h3>${b}</div>`,ob=(a,fn)=>a.map(x=>`<option value="${esc(x.id)}">${esc(fn(x))}</option>`).join('');
+const fld=([n,ph,t])=>Array.isArray(t)?`<select name=${n}>${t.map(o=>`<option>${o}</option>`).join('')}</select>`:t&&t.h!=null?`<select name=${n} data-num=1>${t.h}</select>`:`<input name=${n} placeholder="${ph}" title="${ph}" type=${t||'text'}>`;
+const frm=(f,fs,btn,h)=>`<div id=${f} class=row>${fs.map(fld).join('')}<button onclick="send('${h}','${f}')">${btn}</button></div>`;
+const R=()=>U.role,SEC=()=>R()==='security',ADM=()=>R()==='admin',OP=()=>R()==='pemilik'||R()==='penyewa';
+const nx=(h,m,id,s)=>(m[s]||[]).map(n=>`<button class=chip onclick="H.${h}(${id},'${n}')">${n}</button>`).join(' ');
+const own=a=>OP()?a.filter(x=>x.by==U.id):a;
+const TAB={
+invoices(){const L=['finance','admin','superadmin'].includes(R())?S.invoices:S.invoices.filter(i=>i.payer==U.id);let h='';
+ if(R()==='finance')h+=box('Terbitkan tagihan',frm('fi',[['unit','',{h:ob(S.units,x=>'Unit '+x.code)}],['payer','',{h:ob(S.users.filter(u=>u.role==='pemilik'||u.role==='penyewa'),x=>x.name+' ('+x.role+')')}],['descr','Deskripsi'],['amount','Nominal','number'],['due','','date']],'Terbitkan','invoice'));
+ return h+box('Tagihan',tbl(['No','Deskripsi','Pihak','Nominal','Jatuh tempo','Status',''],L.map(i=>[i.no,esc(i.descr),esc(nm(i.payer)),rp(i.amount),i.due,badge(i.status),OP()&&i.status!=='Lunas'?`<button class=chip onclick="H.pay(${i.id})">Bayar via DOKU</button>`:''])))},
+report(){const l=['finance','admin','superadmin'].includes(R()),s=stat();let h='';
+ if(l)h+=box('Posisi dana saat ini (live dari tagihan)',`<p>Lunas <b>${rp(s.paid)}</b> · Belum dibayar <b>${rp(s.pending)}</b> · Jatuh tempo <b>${rp(s.overdue)}</b></p>`);
+ if(R()==='finance')h+=box('Terbitkan laporan transparansi',frm('fr',[['title','Judul (Laporan Des 2026)']],'Terbitkan','report'));
+ return h+box('Laporan diterbitkan',tbl(['Tanggal','Judul','Terkumpul','Belum dibayar','Jatuh tempo'],S.reports.map(x=>[x.at,esc(x.title),rp(x.paid),rp(x.pending),rp(x.overdue)])))},
+tickets(){const op=R()==='operasional',branch=op?activeBranch:R(),L=ADM()?S.tickets:op?S.tickets.filter(t=>qOf(t.cat)===branch):['cleaning','facility'].includes(R())?S.tickets.filter(t=>qOf(t.cat)===R()):S.tickets.filter(t=>t.by==U.id);let h='';
+ if(OP())h+=box('Buat tiket',frm('ft',[['cat','',['Kebersihan','Perbaikan Teknis']],['loc','Lokasi (Area Umum / Kamar)'],['descr','Deskripsi']],'Kirim','ticket'));
+ const title=op?'Operasional · '+(branch==='cleaning'?'Cleaning':'Facility'):R()==='cleaning'?'Operasional · Cleaning':R()==='facility'?'Operasional · Facility':'Tiket';
+ if(op)h+=`<div class="row branch-tabs"><button type="button" class="chip ${branch==='cleaning'?'on':''}" onclick="setBranch('cleaning')">Cleaning</button><button type="button" class="chip ${branch==='facility'?'on':''}" onclick="setBranch('facility')">Facility</button></div>`;
+ return h+box(title,tbl(['#','Kategori → Antrean','Lokasi','Deskripsi','Status',''],L.map(t=>[t.id,t.cat+' → '+qOf(t.cat),esc(t.loc),esc(t.descr),badge(t.status),
+  ((op||['cleaning','facility'].includes(R()))&&qOf(t.cat)===branch&&t.status!=='Selesai'?`<button class=chip onclick="H.tkSt(${t.id},'${t.status==='Menunggu Penanganan'?'Sedang Dikerjakan':'Selesai'}')">${t.status==='Menunggu Penanganan'?'Kerjakan':'Selesai'}</button>`:'')+
+  (ADM()?`<button class=chip onclick="H.tkCat(${t.id},'${t.cat==='Kebersihan'?'Perbaikan Teknis':'Kebersihan'}')">Pindah kategori</button>`:'')])))},
+guests(){let h='';if(OP())h+=box('Daftarkan tamu / kurir / pindahan',frm('fg',[['kind','',['Tamu','Kurir','Pindahan Barang']],['name','Nama'],['plan','','date']],'Daftar','guest'));
+ return h+box('Log tamu / kurir',tbl(['Jenis','Nama','Unit','Rencana','Status',''],own(S.guests).map(x=>[x.kind,esc(x.name),uc(x.unit),x.plan,badge(x.status),SEC()?nx('gSt',GF,x.id,x.status):''])))},
+vehicles(){let h='';if(OP())h+=box('Daftarkan kendaraan',frm('fv',[['plate','Plat nomor'],['type','',['Mobil','Motor']]],'Daftar','veh'));
+ h+=box('Kendaraan terdaftar',tbl(['Plat','Jenis','Unit'],own(S.vehicles).map(x=>[esc(x.plate),x.type,uc(x.unit)])));
+ if(SEC())h+=box('Catat pelanggaran parkir/akses',frm('fp',[['plate','Plat nomor'],['note','Catatan']],'Catat','viol'));
+ if(SEC()||ADM())h+=box('Pelanggaran',tbl(['Waktu','Plat','Catatan','Oleh'],S.viol.map(x=>[x.at,esc(x.plate),esc(x.note),esc(x.by)])));return h},
+incidents(){return box('Laporkan insiden / lost & found',frm('fi2',[['kind','',['Insiden Keamanan','Barang Hilang','Barang Temuan']],['descr','Deskripsi']],'Kirim','inc'))+
+ box('Laporan',tbl(['#','Jenis','Deskripsi','Pelapor','Status',''],own(S.inc).map(x=>[x.id,x.kind,esc(x.descr),esc(nm(x.by)),badge(x.status),SEC()?nx('iSt',IF,x.id,x.status):''])))},
+resv(){const L=ADM()?S.resv:SEC()?S.resv.filter(r=>r.status==='Disetujui'):S.resv.filter(r=>r.user==U.id);let h='';
+ if(OP())h+=box('Ajukan reservasi fasilitas',frm('fz',[['fac','',S.fac.map(f=>f.name)],['day','','date'],['t1','Mulai','time'],['t2','Selesai','time']],'Ajukan','resv'));
+ if(ADM())h+=`<div class=row><input id=rj placeholder="Alasan penolakan (isi sebelum klik Tolak)" style="flex:1"></div>`;
+ return h+box(SEC()?'Reservasi disetujui':'Reservasi',tbl(['Fasilitas','Tanggal','Jam','Pemohon','Status','Alasan',''],L.map(x=>[esc(x.fac),x.day,x.t1+'–'+x.t2,esc(nm(x.user)),badge(x.status),esc(x.reason),
+  ADM()&&x.status==='Menunggu'?`<button class=chip onclick="H.resvSt(${x.id},'Disetujui')">Setujui</button> <button class=chip onclick="H.resvSt(${x.id},'Ditolak')">Tolak</button>`:''])))},
+ann(){let h='';if(ADM())h+=box('Terbitkan pengumuman / jadwal perawatan',frm('fa',[['title','Judul'],['body','Isi'],['kind','',['Pengumuman','Perawatan']],['fac','',['',...S.fac.map(f=>f.name)]],['date','','date']],'Terbitkan','annAdd'));
+ return h+box('Pengumuman',S.ann.map(x=>`<p>${badge(x.kind)} <b>${esc(x.title)}</b> <span class=mut>${esc(x.fac)} ${x.date}</span><br>${esc(x.body)} ${ADM()?`<button class=chip onclick="H.annDel(${x.id})">Hapus</button>`:''}</p>`).join('')||'<span class=mut>Belum ada</span>')},
+units(){const ow=S.users.filter(u=>u.role==='pemilik'),tn=S.users.filter(u=>u.role==='penyewa');
+ return box('Tambah unit',frm('fu',[['code','Kode unit (A-102)'],['owner','',{h:ob(ow,x=>x.name)}]],'Tambah','unit'))+
+ box('Unit',tbl(['Kode','Pemilik','Penyewa aktif'],S.units.map(x=>{const c=S.contracts.find(c=>c.unit==x.id&&c.status==='Aktif');return[x.code,esc(nm(x.owner)),c?esc(nm(c.tenant)):'— (dihuni pemilik)']})))+
+ box('Kontrak sewa baru',frm('fk',[['unit','',{h:ob(S.units,x=>x.code)}],['tenant','',{h:ob(tn,x=>x.name)}],['start','','date'],['end','','date']],'Simpan kontrak','contract'))+
+ box('Kontrak',tbl(['Unit','Penyewa','Periode','Status',''],S.contracts.map(c=>[uc(c.unit),esc(nm(c.tenant)),c.start+' → '+c.end,badge(c.status),c.status==='Aktif'?`<button class=chip onclick="H.endC(${c.id})">Akhiri</button>`:''])))},
+users(){return box('Tambah pengguna',frm('fx',[['name','Nama'],['email','Email'],['pass','Password (min 6)'],['role','',['admin','finance','pemilik','penyewa','operasional','security','superadmin']]],'Buat akun','user'))+
+ box('Pengguna',tbl(['Nama','Email','Peran','Status',''],S.users.map(u=>[esc(u.name),esc(u.email),esc(roleName(u.role)),u.active?'Aktif':'Nonaktif',`<button class=chip onclick="H.toggle(${u.id})">${u.active?'Nonaktifkan':'Aktifkan'}</button>`])))},
+master(){return box('Tambah fasilitas bersama',frm('fm',[['name','Nama fasilitas'],['fee','Tarif (0 = gratis)','number']],'Tambah','fac'))+box('Fasilitas',tbl(['Nama','Tarif'],S.fac.map(x=>[esc(x.name),rp(x.fee)])))},
+audit(){return box('Audit trail (read-only)',tbl(['Waktu','User','Aksi','Detail'],S.audit.map(x=>[x.at,esc(x.user),x.action,esc(x.detail)])))}};
+const NAME={users:'Pengguna',master:'Data Master',audit:'Audit Trail',units:'Unit & Kontrak',tickets:'Tiket',ann:'Pengumuman',resv:'Reservasi',invoices:'Tagihan',report:'Laporan Dana',guests:'Tamu/Kurir',vehicles:'Kendaraan',incidents:'Insiden'};
+const MENU={superadmin:['users','master','audit','report'],admin:['units','tickets','ann','resv','invoices','report','guests','vehicles','incidents'],finance:['invoices','report','ann'],
+ pemilik:['invoices','report','tickets','guests','vehicles','incidents','resv','ann'],penyewa:['invoices','tickets','guests','vehicles','incidents','resv','ann'],cleaning:['tickets','ann'],facility:['tickets','ann'],security:['guests','vehicles','incidents','resv','ann'],operasional:['tickets','ann']};
+function loginView(){$$('#who').innerHTML='';$$('#nav').innerHTML='';$$('#body').innerHTML=`<section class=hero><div><p class=eyebrow>A NEW STANDARD OF LIVING</p><h1>Beyond Living,<br><em>Experience Elegance.</em></h1>
+<p>Prototype terintegrasi: login sebagai peran mana pun, lalu lihat datanya saling terhubung (tagihan → pembayaran → laporan, tiket → teknisi, reservasi → tagihan).</p></div>
+<div class=card style="max-width:360px;width:100%"><h3>Resident Portal</h3>
+<p><input id=e placeholder="Email" style="width:100%" onkeydown="if(event.key==='Enter')$$('#p').focus()"></p><p><input id=p type=password placeholder="Password" style="width:100%" onkeydown="if(event.key==='Enter')doLogin()"></p>
+<div class=row><button onclick="doLogin()">Masuk ↗</button></div><p class=mut style="font-size:12px">Akun demo (password: password123), klik untuk mengisi:</p>
+<div class=row>${Object.keys(MENU).filter(r=>!['cleaning','facility'].includes(r)).map(r=>`<button class=chip onclick="fill('${r}')">${r==='operasional'?'Operasional':r}</button>`).join('')}</div></div></section>`}
+const fill=r=>{$$('#e').value=r+'@apt.test';$$('#p').value='password123'};
+const roleName=r=>r==='operasional'?'Operasional':r==='cleaning'?'Operasional · Cleaning':r==='facility'?'Operasional · Facility':r;
+const roleLabel=()=>roleName(U.role);
+function enter(u){if(u.role==='penyewa'&&!actC(u.id))return toast('Kontrak sewa tidak aktif');U=u;cur=MENU[u.role][0];log('LOGIN','');save();render()}
+function doLogin(){let e=$$('#e').value.trim().toLowerCase();if(e&&!e.includes('@'))e+='@apt.test';const u=S.users.find(x=>x.email===e&&x.pass===$$('#p').value&&x.active);u?enter(u):toast('Email/password salah atau akun nonaktif')}
+function swc(id){const u=S.users.find(x=>x.id==id);if(u)enter(u)}
+function go(t){cur=t;render()}
+function setBranch(branch){if(!['cleaning','facility'].includes(branch))return;activeBranch=branch;render()}
+function cardDemoSubmit(event){event.preventDefault();if(event.currentTarget.reportValidity())H.payDone(PAY_METHOD)}
+function checkoutContent(i){
+ if(!PAY_METHOD)return `<p class="mut checkout-caption">Pilih metode pembayaran</p><p>${esc(i.descr)}<br><b style="font-size:20px">${rp(i.amount)}</b></p>
+ <div class="payment-methods">
+  <label class="payment-method"><input type="radio" name="pay-method" value="VA BCA" checked><span><b>VA BCA</b><small>Virtual Account</small></span></label>
+  <label class="payment-method"><input type="radio" name="pay-method" value="VA Mandiri"><span><b>VA Mandiri</b><small>Virtual Account</small></span></label>
+  <label class="payment-method"><input type="radio" name="pay-method" value="QRIS"><span><b>QRIS</b><small>Pindai dengan aplikasi bank/e-wallet</small></span></label>
+  <label class="payment-method"><input type="radio" name="pay-method" value="Kartu Kredit/Debit"><span><b>Kartu Kredit/Debit</b><small>Visa atau Mastercard</small></span></label>
+ </div><div class=row><button onclick="H.payMethod(document.querySelector('input[name=pay-method]:checked').value)">Lanjutkan</button><button class=chip onclick="H.payCancel()">Batal</button></div>`;
+ if(PAY_METHOD==='QRIS')return `<p class="mut checkout-caption">${esc(i.descr)} · ${rp(i.amount)}</p><img class="qr-demo" src="${PAY_QR}" alt="QRIS acak simulasi"><p class=mut>Pindai dengan aplikasi bank/e-wallet, lalu periksa nominal sebelum konfirmasi.</p><p class=notice>QR acak ini hanya visual demo dan tidak memproses pembayaran.</p><p class=mut>Ref: ${esc(PAY_REF)}</p><div class=row><button onclick="H.payDone()">Saya sudah membayar (simulasi)</button><button class=chip onclick="H.payBack()">Ganti metode</button></div>`;
+ if(PAY_METHOD==='VA BCA'||PAY_METHOD==='VA Mandiri'){const bca=PAY_METHOD==='VA BCA';return `<p class="mut checkout-caption">${esc(i.descr)} · ${rp(i.amount)}</p><p class=mut>Nomor Virtual Account ${bca?'BCA':'Mandiri'}</p><div class=va-demo>${PAY_VA}</div><ol class=pay-steps>${(bca?['Buka BCA mobile → m-Transfer.','Pilih BCA Virtual Account, lalu masukkan nomor VA.','Periksa nama dan nominal, lalu konfirmasi dengan PIN.']:['Buka Livin’ by Mandiri → menu Bayar/Virtual Account.','Masukkan nomor VA dan lanjutkan.','Periksa nama dan nominal, lalu konfirmasi dengan PIN.']).map(x=>`<li>${x}</li>`).join('')}</ol><p class=notice>Nomor dan instruksi ini hanya simulasi, bukan rekening pembayaran sungguhan.</p><div class=row><button onclick="H.payDone()">Saya sudah membayar (simulasi)</button><button class=chip onclick="H.payBack()">Ganti metode</button></div>`}
+ return `<p class="mut checkout-caption">${esc(i.descr)} · ${rp(i.amount)}</p><p class=notice>Mode demo. Gunakan data dummy saja; data kartu tidak dikirim atau disimpan.</p><form class=card-fields onsubmit="cardDemoSubmit(event)" autocomplete=off>
+  <label>Nama pemegang kartu<input type=text autocomplete=off required></label>
+  <label>Nomor kartu<input type=text inputmode=numeric autocomplete=off maxlength=23 pattern="[0-9 ]{12,23}" placeholder="4242 4242 4242 4242" required></label>
+  <div class=card-row><label>Masa berlaku<input type=text inputmode=numeric autocomplete=off maxlength=5 pattern="(0[1-9]|1[0-2])/[0-9]{2}" placeholder="MM/YY" required></label><label>CVV<input type=password inputmode=numeric autocomplete=off maxlength=4 pattern="[0-9]{3,4}" required></label></div>
+  <button type=submit>Bayar simulasi</button><button type=button class=chip onclick="H.payBack()">Ganti metode</button>
+ </form>`;
+}
+function render(){S.invoices.forEach(i=>{if(i.status==='Belum Dibayar'&&i.due<today())i.status='Jatuh Tempo'});
+ if(!U)return loginView();U=S.users.find(x=>x.id===U.id)||null;if(!U||!U.active){U=null;return loginView()}
+ $$('#who').innerHTML=`<select class=chip onchange="swc(this.value)"><option>Ganti akun…</option>${ob(S.users.filter(u=>u.active&&u.id!==U.id),u=>u.name+' ('+roleName(u.role)+')')}</select> <b>${esc(U.name)}</b> <span class=mut>(${roleLabel()})</span> <button class=chip onclick="U=null;render()">Keluar</button> <button class=chip onclick="H.reset()">Reset demo</button>`;
+ if(!MENU[U.role].includes(cur))cur=MENU[U.role][0];
+ $$('#nav').innerHTML=MENU[U.role].map(m=>`<button class="${m===cur?'on':''}" onclick="go('${m}')">${m==='tickets'&&['cleaning','facility','operasional'].includes(U.role)?'Operasional':NAME[m]}</button>`).join('');
+ $$('#body').innerHTML=TAB[cur]();const i=S.invoices.find(x=>x.id==DOKU);
+ $$('#ov').innerHTML=i?`<div class=ov><div class=card checkout-modal><h3>DOKU Checkout</h3>${checkoutContent(i)}</div></div>`:''}
+render();
+</script></body></html>
